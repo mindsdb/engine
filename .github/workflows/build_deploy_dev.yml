@@ -80,8 +80,8 @@ jobs:
       - uses: mindsdb/github-actions/docker-bake@ci/docker-bake-hosted
         with:
           git-sha: ${{ github.event.pull_request.head.sha }}
-          cache-only: true
-          push-cache: false
+          target: cloud-cpu
+          platforms: linux/amd64
 
   scan-keycloak:
     if: ${{ !github.event.pull_request.head.repo.fork }}
