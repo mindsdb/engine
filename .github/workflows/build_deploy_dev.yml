@@ -77,7 +77,7 @@ jobs:
           role-to-assume: ${{ vars.ECR_PUSH_ROLE_ARN }}
           aws-region: us-east-1
       # Build the bakefile and push
-      - uses: mindsdb/github-actions/docker-bake@ci/docker-bake-hosted
+      - uses: mindsdb/github-actions/docker-bake@main
         with:
           git-sha: ${{ github.event.pull_request.head.sha }}
           target: cloud-cpu
