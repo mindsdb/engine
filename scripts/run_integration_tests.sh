@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Local Integration Test Runner for macOS
-# Replicates the GitHub Actions workflow from .github/workflows/tests_integration.yml
+# Installs the test requirements and runs the Makefile integration test targets
 #
 # Usage:
 #   ./run_integration_tests.sh                    # Run all integration tests (slow)
