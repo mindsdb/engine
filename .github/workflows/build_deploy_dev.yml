@@ -40,7 +40,7 @@ jobs:
               - '!mindsdb/__about__.py'
 
   # Start running unit tests early - we want to run them always
-  # and they don't depend on build or deployment
+  # and they don't depend on the image build
   run_unit_tests:
     name: Run Unit Tests
     needs: [changes]
@@ -70,7 +70,7 @@ jobs:
       id-token: write
     needs: [get-deploy-labels]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Assume the ECR push role
         uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
         with:
