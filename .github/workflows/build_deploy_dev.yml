@@ -14,7 +14,7 @@ on:
       - 'releases/*'
 
 # Cancel any existing runs of this workflow on the same branch/pr
-# We always want to build/deploy/test a new commit over an older one
+# We always want to build/test a new commit over an older one
 concurrency:
   group: ${{ github.workflow_ref }}
   cancel-in-progress: true
@@ -37,7 +37,6 @@ jobs:
               - '!assets/**'  
               - '!**/*.md'
               - '!.github/workflows/build_deploy_dev.yml'
-              - '!.github/workflows/test_on_deploy.yml'
               - '!mindsdb/__about__.py'
 
   # Start running unit tests early - we want to run them always
@@ -49,7 +48,7 @@ jobs:
     uses: ./.github/workflows/tests_unit.yml
     secrets: inherit
 
-  # Looks for labels like "deploy-to-<env>" attached to a PR so we can deploy to those envs
+  # Looks for labels like "deploy-to-<env>" attached to a PR; the image build runs only when one is present
   get-deploy-labels:
     if: ${{ !github.event.pull_request.head.repo.fork }}
     name: Get Deploy Envs
@@ -65,17 +64,24 @@ jobs:
   build:
     if: ${{ !github.event.pull_request.head.repo.fork && needs.get-deploy-labels.outputs.deploy-envs != '[]' }}
     name: Build Docker Images
-    runs-on: mdb-dev
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     needs: [get-deploy-labels]
     steps:
       - uses: actions/checkout@v4
+      - name: Assume the ECR push role
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
+        with:
+          role-to-assume: ${{ vars.ECR_PUSH_ROLE_ARN }}
+          aws-region: us-east-1
       # Build the bakefile and push
-      - uses: mindsdb/github-actions/docker-bake@main
+      - uses: mindsdb/github-actions/docker-bake@ci/docker-bake-hosted
         with:
           git-sha: ${{ github.event.pull_request.head.sha }}
           target: cloud-cpu
           platforms: linux/amd64
-          push-cache: false
 
   scan-keycloak:
     if: ${{ !github.event.pull_request.head.repo.fork }}
@@ -99,72 +105,14 @@ jobs:
           snyk-token: ${{ secrets.SNYK_TOKEN }}
           dockerfile: docker/mindsdb.Dockerfile
 
-  # Push cache layers to docker registry
-  # This is separate to the build step so we can do other stuff in parallel
-  build-cache:
-    if: ${{ !github.event.pull_request.head.repo.fork }}
-    name: Push Docker Cache
-    runs-on: mdb-dev
-    needs: [build]
-    steps:
-      - uses: actions/checkout@v4
-      # Build the bakefile and push
-      - uses: mindsdb/github-actions/docker-bake@main
-        with:
-          git-sha: ${{ github.event.pull_request.head.sha }}
-          target: cloud-cpu
-          platforms: linux/amd64
-          push-cache: true
-          cache-only: true
-
-  # This will run the deployment workflow in the base branch, not in the PR.
-  # So if you change the deploy workflow in your PR, the changes won't be reflected in this run.
-  deploy:
-    if: ${{ !github.event.pull_request.head.repo.fork && needs.get-deploy-labels.outputs.deploy-envs != '[]' }}
-    name: Deploy
-    needs: [build, get-deploy-labels]
-    uses: ./.github/workflows/deploy.yml
-    with:
-      deploy-envs: ${{ needs.get-deploy-labels.outputs.deploy-envs }}
-      image-tag: ${{ github.event.pull_request.head.sha }}
-    secrets: inherit
-
-  # Run integration tests against the deployed environment
-  run_integration_tests:
-    if: ${{ !github.event.pull_request.head.repo.fork }}
-    name: Run Integration Tests
-    needs: [deploy, get-deploy-labels]
-    strategy:
-      fail-fast: false
-      matrix:
-        deploy-env: ${{ fromJson(needs.get-deploy-labels.outputs.deploy-envs) }}
-    concurrency:
-      group: deploy-${{ matrix.deploy-env }}
-      cancel-in-progress: false
-    uses: ./.github/workflows/tests_integration.yml
-    with:
-      deploy-env: ${{ matrix.deploy-env }}
-    secrets: inherit
-
   # This is a collection point for all of the matrix tests above so we can have a single required job
   tests_completed:
     name: All Tests Succeeded
-    needs: [run_unit_tests, run_integration_tests, changes, get-deploy-labels]
+    needs: [run_unit_tests, changes]
     runs-on: ubuntu-latest
     if: always()
     steps:
-      # A skipped `run_integration_tests` means two different things. With no
-      # deploy label there was nothing to run them against, which is fine. A
-      # deploy that failed also leaves them skipped, which is not. Reading
-      # `!= 'success'` treated both the same, so this job failed on every
-      # first-party pull request that carried no deploy label and its red said
-      # nothing. Gate on whether anything was actually deployed instead.
       - name: fail if tests failed or didnt run
-        if: >-
-          ${{ needs.changes.outputs.not-docs == 'true'
-              && (needs.run_unit_tests.result != 'success'
-                  || (needs.get-deploy-labels.outputs.deploy-envs != '[]'
-                      && !github.event.pull_request.head.repo.fork
-                      && needs.run_integration_tests.result != 'success')) }}
+        if: ${{ needs.changes.outputs.not-docs == 'true' && needs.run_unit_tests.result != 'success' }}
         run: exit 1
       - run: echo "Tests ran successfully"

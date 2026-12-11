@@ -54,8 +54,7 @@ jobs:
       - name: Setup uv
         uses: astral-sh/setup-uv@v5
         with:
-          cache-local-path: "/home/runner/_work/_tool/uv-local-cache"  # Place cache in the tool dir because we mount this in our runnners
-          prune-cache: false                                           # We want to save all cache because it's in the mount^
+          enable-cache: true
           python-version: ${{ vars.CI_PYTHON_VERSION || '3.11' }}      # Default to 3.11 where vars aren't available (PRs from forks)
       - name: Install dependencies
         run: |
@@ -74,7 +73,10 @@ jobs:
   # This will tag with the release version tag and push to both dockerhub and ECR
   build:
     name: Build Docker Images
-    runs-on: mdb-dev
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     needs: [check-version, run_unit_tests]
     if: github.actor != 'mindsdbadmin'
     steps:
@@ -84,37 +86,16 @@ jobs:
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
+      - name: Assume the ECR push role
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
+        with:
+          role-to-assume: ${{ vars.ECR_PUSH_ROLE_ARN }}
+          aws-region: us-east-1
       # Build the bakefile and push
-      - uses: mindsdb/github-actions/docker-bake@main
+      - uses: mindsdb/github-actions/docker-bake@ci/docker-bake-hosted
         with:
           push-to-dockerhub: true
-          push-cache: false
 
-  # Push cache layers to docker registry
-  # This is separate to the build step so we can do other stuff in parallel
-  build-cache:
-    name: Push Docker Cache
-    runs-on: mdb-dev
-    needs: [build]
-    steps:
-      - uses: actions/checkout@v4
-      # Build the bakefile and push
-      - uses: mindsdb/github-actions/docker-bake@main
-        with:
-          push-cache: true
-          cache-only: true
-
-  # Call our deployment workflow
-  deploy:
-    name: Deploy to Prod
-    needs: [build]
-    uses: ./.github/workflows/deploy.yml
-    with:
-      deploy-envs: '["prod"]'
-      image-tag: ${{ github.event.release.tag_name }}
-      prod: true
-    secrets: inherit
-    
   # Trigger private repo to deploy the docker desktop extension
   trigger_dd_extension_release:
     name: Deploy Docker Desktop Extension
@@ -132,27 +113,13 @@ jobs:
           ref: main
           client_payload: '{"image-tag": "${{ env.CI_REF_NAME }}"}'
   
-  # Run integration tests
-  run_integration_tests:
-    name: Run Integration Tests
-    needs: [deploy]
-    concurrency:
-      group: deploy-prod
-      cancel-in-progress: false
-    uses: ./.github/workflows/tests_integration.yml
-    with:
-      git-sha: ${{ github.event.release.tag_name }}
-      deploy-env: prod
-      runs-on: mdb-prod
-    secrets: inherit
-
   tests_completed:
     name: All Tests Succeeded
-    needs: [run_unit_tests, run_integration_tests]
+    needs: [run_unit_tests]
     runs-on: ubuntu-latest
     steps:
       - name: fail if tests failed or didnt run
-        if: ${{ needs.run_unit_tests.result != 'success' || needs.run_integration_tests.result != 'success'}}
+        if: ${{ needs.run_unit_tests.result != 'success' }}
         run: exit 1
       - run: echo "Tests ran successfully"
 
@@ -160,7 +127,7 @@ jobs:
     if: failure() && !cancelled()
     name: Notify Slack
     # Every previous job needs to be in here, because failure() will only return true if the job that failed is in 'needs'
-    needs: [check-version, run_unit_tests, deploy_to_pypi, build, build-cache, deploy, trigger_dd_extension_release, run_integration_tests, tests_completed]
+    needs: [check-version, run_unit_tests, deploy_to_pypi, build, trigger_dd_extension_release, tests_completed]
     runs-on: ubuntu-latest
     steps:
       - name: Notify of failing tests
